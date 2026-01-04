@@ -190,6 +190,13 @@ def main() -> None:
     ap.add_argument("--crop-type", type=str, default="Winter Wheat")
     ap.add_argument("--checkpoint", type=Path, required=True)
     ap.add_argument("--out-dir", type=Path, default=Path("artifacts") / "figures")
+    ap.add_argument(
+        "--metrics-csv",
+        type=Path,
+        default=None,
+        help="Optional metrics CSV to update with the current run.",
+    )
+    ap.add_argument("--model-name", type=str, default="model", help="Label for metrics CSV row.")
     ap.add_argument("--counties-path", type=Path, default=Path("data") / "interim" / "kansas_counties.parquet")
     ap.add_argument("--batch-size", type=int, default=4)
     ap.add_argument("--num-workers", type=int, default=0)
@@ -291,6 +298,27 @@ def main() -> None:
     err_pct_by_county = df.groupby("fips", as_index=False)["err_pct"].mean()
     _plot_error_map(args.counties_path, err_by_county, out_dir / "error_map.png")
     _plot_error_map_pct(args.counties_path, err_pct_by_county, out_dir / "error_map_pct.png")
+
+    if args.metrics_csv is not None:
+        row = {
+            "model": args.model_name,
+            "mae_y": float(np.mean(np.abs(preds_y - targets_y))),
+            "rmse_y": float(np.sqrt(np.mean((preds_y - targets_y) ** 2))),
+            "r2": float(
+                1 - np.sum((targets_y - preds_y) ** 2) / np.sum((targets_y - targets_y.mean()) ** 2)
+            ),
+            "acc_10pct": float(
+                np.mean(np.abs(preds_y - targets_y) / np.maximum(targets_y, 1e-6) <= 0.10)
+            ),
+            "acc_5bu": float(np.mean(np.abs(preds_y - targets_y) <= 5.0)),
+        }
+        metrics_df = pd.DataFrame([row])
+        if args.metrics_csv.exists():
+            existing = pd.read_csv(args.metrics_csv)
+            metrics_df = pd.concat([existing, metrics_df], ignore_index=True)
+        args.metrics_csv.parent.mkdir(parents=True, exist_ok=True)
+        metrics_df.to_csv(args.metrics_csv, index=False)
+        logger.info("Updated metrics CSV at %s", args.metrics_csv)
 
     logger.info("Saved figures to %s", out_dir)
 
