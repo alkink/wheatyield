@@ -14,7 +14,7 @@ python -m src.models.train_cropnet \
   --val-config data/cropnet/ks_val.json \
   --test-config data/cropnet/ks_test.json \
   --crop-type "Winter Wheat" \
-  --epochs 20 --batch-size 8 --num-workers 2 \
+  --epochs 20 --batch-size 8 --num-workers 12 \
   --log-interval 10 --pretrained \
   --output artifacts/models/cropnet_ndvi.pt \
   --max-grids 8 --grid-sampling random
