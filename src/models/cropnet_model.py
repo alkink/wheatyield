@@ -102,12 +102,19 @@ class CropNetFusionModel(nn.Module):
         pretrained: bool = False,
     ):
         super().__init__()
-        self.image_encoder = ImageEncoder(in_channels=image_channels, pretrained=pretrained)
-        self.spatial_pool = SpatialAttentionPool(self.image_encoder.out_dim)
-        self.temporal_pool = TemporalAttentionPool(self.image_encoder.out_dim)
+        self.dual_stream = image_channels == 6
+        if self.dual_stream:
+            self.image_encoder_ag = ImageEncoder(in_channels=3, pretrained=pretrained)
+            self.image_encoder_ndvi = ImageEncoder(in_channels=3, pretrained=pretrained)
+            image_dim = self.image_encoder_ag.out_dim * 2
+        else:
+            self.image_encoder = ImageEncoder(in_channels=image_channels, pretrained=pretrained)
+            image_dim = self.image_encoder.out_dim
+        self.spatial_pool = SpatialAttentionPool(image_dim)
+        self.temporal_pool = TemporalAttentionPool(image_dim)
         self.ys_encoder = WeatherEncoder(ys_dim)
         self.yl_encoder = WeatherEncoder(yl_dim)
-        fused_dim = self.image_encoder.out_dim + 128 + 128
+        fused_dim = image_dim + 128 + 128
         self.head = nn.Sequential(
             nn.Linear(fused_dim, 256),
             nn.ReLU(),
@@ -123,7 +130,23 @@ class CropNetFusionModel(nn.Module):
         return_attn: bool = False,
         grid_mask: torch.Tensor | None = None,
     ):
-        img_feat = self.image_encoder(x)
+        if self.dual_stream:
+            if x.dim() == 6:
+                x_ag = x[:, :, :, :3, :, :]
+                x_ndvi = x[:, :, :, 3:6, :, :]
+            elif x.dim() == 5:
+                x_ag = x[:, :, :3, :, :]
+                x_ndvi = x[:, :, 3:6, :, :]
+            elif x.dim() == 4:
+                x_ag = x[:, :3, :, :]
+                x_ndvi = x[:, 3:6, :, :]
+            else:
+                raise ValueError(f"Unsupported input shape for dual-stream: {x.shape}")
+            feat_ag = self.image_encoder_ag(x_ag)
+            feat_ndvi = self.image_encoder_ndvi(x_ndvi)
+            img_feat = torch.cat([feat_ag, feat_ndvi], dim=-1)
+        else:
+            img_feat = self.image_encoder(x)
         img_feat, spatial_w = self.spatial_pool(img_feat, mask=grid_mask)
         img_feat, temporal_w = self.temporal_pool(img_feat)
         ys_feat = self.ys_encoder(ys)
