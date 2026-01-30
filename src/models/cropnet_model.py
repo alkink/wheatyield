@@ -100,9 +100,12 @@ class CropNetFusionModel(nn.Module):
         ys_dim: int,
         yl_dim: int,
         pretrained: bool = False,
+        dual_stream: bool | None = None,
+        use_attention: bool = True,
     ):
         super().__init__()
-        self.dual_stream = image_channels == 6
+        self.dual_stream = (image_channels == 6) if dual_stream is None else dual_stream
+        self.use_attention = use_attention
         if self.dual_stream:
             self.image_encoder_ag = ImageEncoder(in_channels=3, pretrained=pretrained)
             self.image_encoder_ndvi = ImageEncoder(in_channels=3, pretrained=pretrained)
@@ -110,8 +113,9 @@ class CropNetFusionModel(nn.Module):
         else:
             self.image_encoder = ImageEncoder(in_channels=image_channels, pretrained=pretrained)
             image_dim = self.image_encoder.out_dim
-        self.spatial_pool = SpatialAttentionPool(image_dim)
-        self.temporal_pool = TemporalAttentionPool(image_dim)
+        if self.use_attention:
+            self.spatial_pool = SpatialAttentionPool(image_dim)
+            self.temporal_pool = TemporalAttentionPool(image_dim)
         self.ys_encoder = WeatherEncoder(ys_dim)
         self.yl_encoder = WeatherEncoder(yl_dim)
         fused_dim = image_dim + 128 + 128
@@ -147,8 +151,23 @@ class CropNetFusionModel(nn.Module):
             img_feat = torch.cat([feat_ag, feat_ndvi], dim=-1)
         else:
             img_feat = self.image_encoder(x)
-        img_feat, spatial_w = self.spatial_pool(img_feat, mask=grid_mask)
-        img_feat, temporal_w = self.temporal_pool(img_feat)
+        if self.use_attention:
+            img_feat, spatial_w = self.spatial_pool(img_feat, mask=grid_mask)
+            img_feat, temporal_w = self.temporal_pool(img_feat)
+        else:
+            if grid_mask is not None:
+                if grid_mask.dim() == 2:
+                    mask = grid_mask[:, None, :, None]
+                else:
+                    mask = grid_mask[:, :, :, None]
+                masked = img_feat * mask
+                denom = mask.sum(dim=2).clamp(min=1.0)
+                img_feat = masked.sum(dim=2) / denom
+            else:
+                img_feat = img_feat.mean(dim=2)
+            img_feat = img_feat.mean(dim=1)
+            spatial_w = None
+            temporal_w = None
         ys_feat = self.ys_encoder(ys)
         yl_feat = self.yl_encoder(yl)
         fused = torch.cat([img_feat, ys_feat, yl_feat], dim=1)

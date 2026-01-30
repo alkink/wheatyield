@@ -731,7 +731,10 @@ def _export_gradcam_maps(
     records_sorted = sorted(records, key=lambda r: r["err"])
     samples = records_sorted[:top_k] + records_sorted[-top_k:]
 
-    target_layer = model.image_encoder.backbone[-2]
+    if getattr(model, "dual_stream", False):
+        target_layer = model.image_encoder_ag.backbone[-2]
+    else:
+        target_layer = model.image_encoder.backbone[-2]
     cam_extractor = GradCAM(model, target_layer)
 
     for rank, rec in enumerate(samples, start=1):
@@ -814,12 +817,21 @@ def train(
     lr: float,
     pretrained: bool,
     output_path: Path,
+    dual_stream: bool | None = None,
+    use_attention: bool = True,
     num_workers: int = 0,
     log_interval: int = 20,
 ):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     image_channels, ys_dim, yl_dim = _infer_dims(train_ds)
-    model = CropNetFusionModel(image_channels, ys_dim, yl_dim, pretrained=pretrained).to(device)
+    model = CropNetFusionModel(
+        image_channels,
+        ys_dim,
+        yl_dim,
+        pretrained=pretrained,
+        dual_stream=dual_stream,
+        use_attention=use_attention,
+    ).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     loss_fn = nn.MSELoss()
 
@@ -929,6 +941,16 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--batch-size", type=int, default=8)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--pretrained", action="store_true")
+    ap.add_argument(
+        "--force-single-stream",
+        action="store_true",
+        help="Force a single encoder even when image_channels=6 (legacy checkpoints).",
+    )
+    ap.add_argument(
+        "--legacy-mean-pool",
+        action="store_true",
+        help="Use legacy mean pooling (no attention layers) for old checkpoints.",
+    )
     ap.add_argument("--num-workers", type=int, default=0)
     ap.add_argument("--log-interval", type=int, default=20)
     ap.add_argument("--max-train", type=int, default=0, help="Limit train samples for quick test")
@@ -1057,7 +1079,14 @@ if __name__ == "__main__":
     if args.eval_only:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         image_channels, ys_dim, yl_dim = _infer_dims(train_ds)
-        model = CropNetFusionModel(image_channels, ys_dim, yl_dim, pretrained=args.pretrained).to(device)
+        model = CropNetFusionModel(
+            image_channels,
+            ys_dim,
+            yl_dim,
+            pretrained=args.pretrained,
+            dual_stream=False if args.force_single_stream else None,
+            use_attention=not args.legacy_mean_pool,
+        ).to(device)
         model.load_state_dict(torch.load(args.output, map_location=device)["model_state"])
         test_loader = DataLoader(test_ds, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers)
         metrics = _evaluate(model, test_loader, device)
@@ -1091,6 +1120,8 @@ if __name__ == "__main__":
         lr=args.lr,
         pretrained=args.pretrained,
         output_path=args.output,
+        dual_stream=False if args.force_single_stream else None,
+        use_attention=not args.legacy_mean_pool,
         num_workers=args.num_workers,
         log_interval=args.log_interval,
     )
@@ -1100,7 +1131,14 @@ if __name__ == "__main__":
     if args.export_attn:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         image_channels, ys_dim, yl_dim = _infer_dims(train_ds)
-        model = CropNetFusionModel(image_channels, ys_dim, yl_dim, pretrained=args.pretrained).to(device)
+        model = CropNetFusionModel(
+            image_channels,
+            ys_dim,
+            yl_dim,
+            pretrained=args.pretrained,
+            dual_stream=False if args.force_single_stream else None,
+            use_attention=not args.legacy_mean_pool,
+        ).to(device)
         model.load_state_dict(torch.load(args.output, map_location=device)["model_state"])
         _export_attention_maps(
             model,
@@ -1112,7 +1150,14 @@ if __name__ == "__main__":
     if args.export_gradcam:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         image_channels, ys_dim, yl_dim = _infer_dims(train_ds)
-        model = CropNetFusionModel(image_channels, ys_dim, yl_dim, pretrained=args.pretrained).to(device)
+        model = CropNetFusionModel(
+            image_channels,
+            ys_dim,
+            yl_dim,
+            pretrained=args.pretrained,
+            dual_stream=False if args.force_single_stream else None,
+            use_attention=not args.legacy_mean_pool,
+        ).to(device)
         model.load_state_dict(torch.load(args.output, map_location=device)["model_state"])
         _export_gradcam_maps(
             model,
